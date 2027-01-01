@@ -112,6 +112,10 @@ OSA
     hdiutil convert -quiet "$rw_dmg" -format UDZO -o "$dmg"
     rm -f "$rw_dmg"
     rm -rf "$dmgstage" "$appdir"
+    # Ad-hoc sign the DMG itself so Gatekeeper reports a stable signature
+    # instead of "unidentified". (Full bypass requires Developer ID +
+    # notarization; without it users must right-click → Open once.)
+    codesign --force --sign - "$dmg" 2>/dev/null || true
     echo "wrote $dmg ($(du -h "$dmg" | cut -f1)) with drag-and-drop Setup.app"
 elif command -v hdiutil >/dev/null 2>&1; then
     # Fallback for machines without swiftc: classic folder-drag DMG.
