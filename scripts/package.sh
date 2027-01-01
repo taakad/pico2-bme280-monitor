@@ -85,7 +85,9 @@ PLIST
     rm -f "$rw_dmg"
     hdiutil create -quiet -volname "Pico2 BME280 Monitor" -srcfolder "$dmgstage" \
         -ov -format UDRW "$rw_dmg"
-    mount_dir="$(hdiutil attach -quiet -readwrite -noverify "$rw_dmg" |
+    # Note: `hdiutil attach -quiet` suppresses the /Volumes line entirely, so
+    # we must NOT use -quiet here — the awk below parses its output.
+    mount_dir="$(hdiutil attach -readwrite -noverify "$rw_dmg" |
         awk -F'\t' '/\/Volumes\// {print $NF; exit}')"
     if [ -n "$mount_dir" ]; then
         osascript <<OSA || true
