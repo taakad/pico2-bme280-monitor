@@ -11,7 +11,7 @@
 
 import AppKit
 
-final class InstallerWindow: NSWindow {
+final class InstallerWindow: NSWindow, NSDraggingDestination {
     private let pgHost = InstallerWindow.field("/tmp")
     private let pgPort = InstallerWindow.field("5433")
     private let pgDatabase = InstallerWindow.field("pico_monitor")
@@ -19,6 +19,7 @@ final class InstallerWindow: NSWindow {
     private let pgPassword = InstallerWindow.secureField("")
     private let httpHost = InstallerWindow.field("127.0.0.1")
     private let httpPort = InstallerWindow.field("8787")
+    private let installDest = InstallerWindow.field("~/pico2-bme280-monitor")
     private let serviceCheck = NSButton(checkboxWithTitle: "ログイン時から自動起動(Pico を挿せば即測定)",
                                         target: nil, action: nil)
     private let log = NSTextView()
@@ -26,7 +27,7 @@ final class InstallerWindow: NSWindow {
     private var running = false
 
     init() {
-        super.init(contentRect: NSRect(x: 0, y: 0, width: 560, height: 620),
+        super.init(contentRect: NSRect(x: 0, y: 0, width: 560, height: 656),
                    styleMask: [.titled, .closable, .miniaturizable],
                    backing: .buffered, defer: false)
         title = "Pico2 BME280 Monitor セットアップ"
@@ -58,6 +59,7 @@ final class InstallerWindow: NSWindow {
         addRow("データベースパスワード", pgPassword)
         addRow("HTTP ホスト", httpHost)
         addRow("HTTP ポート", httpPort)
+        addRow("インストール先(フォルダー可)", installDest)
 
         serviceCheck.frame = NSRect(x: 24, y: y, width: 500, height: 22)
         serviceCheck.state = .on
@@ -80,7 +82,33 @@ final class InstallerWindow: NSWindow {
         scroll.documentView = log
         content.addSubview(scroll)
 
+        // フォルダーをウィンドウにドラッグしてインストール先を指定できるようにする
+        registerForDraggedTypes([.fileURL])
+
         center()
+    }
+
+    // MARK: - ドラッグ&ドロップ(インストール先フォルダー)
+
+    func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
+        return InstallerWindow.droppedFolderURL(from: sender) != nil ? .copy : []
+    }
+
+    func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        guard let url = InstallerWindow.droppedFolderURL(from: sender) else { return false }
+        installDest.stringValue = url.path
+        return true
+    }
+
+    private static func droppedFolderURL(from sender: NSDraggingInfo) -> URL? {
+        guard let urls = sender.draggingPasteboard.readObjects(
+            forClasses: [NSURL.self],
+            options: [.urlReadingFileURLsOnly: true]) as? [URL] else { return nil }
+        var isDir: ObjCBool = false
+        guard let url = urls.first,
+              FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir),
+              isDir.boolValue else { return nil }
+        return url
     }
 
     private static func field(_ value: String) -> NSTextField {
@@ -110,9 +138,10 @@ final class InstallerWindow: NSWindow {
             "httpHost": httpHost.stringValue, "httpPort": httpPort.stringValue,
         ]
         let service = serviceCheck.state == .on
+        let destString = installDest.stringValue
 
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            self?.runInstall(values: values, service: service)
+            self?.runInstall(values: values, service: service, destString: destString)
             DispatchQueue.main.async {
                 self?.running = false
                 self?.installButton.isEnabled = true
@@ -120,13 +149,14 @@ final class InstallerWindow: NSWindow {
         }
     }
 
-    private func runInstall(values: [String: String], service: Bool) {
+    private func runInstall(values: [String: String], service: Bool, destString: String) {
         let fm = FileManager.default
         guard let resource = Bundle.main.resourceURL else { return fail("リソースが見つかりません") }
         let tarball = resource.appendingPathComponent("bundle.tar.gz")
         guard fm.fileExists(atPath: tarball.path) else { return fail("bundle.tar.gz がありません") }
-        let home = fm.homeDirectoryForCurrentUser
-        let dest = home.appendingPathComponent("pico2-bme280-monitor")
+        let trimmed = destString.trimmingCharacters(in: .whitespacesAndNewlines)
+        let expanded = trimmed.isEmpty ? "~/pico2-bme280-monitor" : trimmed
+        let dest = URL(fileURLWithPath: (expanded as NSString).expandingTildeInPath)
 
         append("バンドルを展開中: \(dest.path)\n")
         if fm.fileExists(atPath: dest.path) { try? fm.removeItem(at: dest) }

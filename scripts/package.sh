@@ -38,11 +38,12 @@ chmod +x "$stage/scripts/"*.sh 2>/dev/null || true
 (cd dist && zip -qr "$name.zip" "$name" -x '*/.DS_Store')
 echo "wrote dist/$name.zip ($(du -h "dist/$name.zip" | cut -f1))"
 
-# --- macOS: form-based Setup.app inside the DMG ------------------------------
-# The DMG no longer asks users to drag files around: it carries a single
-# Setup.app whose Resources contain the whole bundle as a tar.gz. The app
-# shows a settings form (DB host/port/user/password, HTTP host/port) and runs
-# scripts/install.sh with the entered values.
+# --- macOS: drag-and-drop DMG with Setup.app ---------------------------------
+# Classic drag-install layout: Setup.app sits next to an Applications alias so
+# users can drag the app to /Applications, then run it. The app's Resources
+# contain the whole bundle as a tar.gz; it shows a settings form (DB
+# host/port/user/password, HTTP host/port) and runs scripts/install.sh with
+# the entered values. Finder icon positions are baked in via AppleScript.
 if command -v hdiutil >/dev/null 2>&1 && command -v swiftc >/dev/null 2>&1; then
     dmg="dist/$name.dmg"
     rm -f "$dmg"
@@ -71,9 +72,45 @@ PLIST
     (cd dist && COPYFILE_DISABLE=1 tar -czf "Setup.app/Contents/Resources/bundle.tar.gz" "$name")
     # Ad-hoc sign so Gatekeeper on the same machine accepts the freshly built app.
     codesign --force --deep -s - "$appdir" 2>/dev/null || true
-    hdiutil create -quiet -volname "Pico2 BME280 Monitor" -srcfolder "$appdir" -ov -format UDZO "$dmg"
-    rm -rf "$appdir"
-    echo "wrote $dmg ($(du -h "$dmg" | cut -f1)) with form-based Setup.app"
+
+    # Stage the DMG contents: Setup.app + an Applications alias for dragging.
+    dmgstage="dist/dmg-stage"
+    rm -rf "$dmgstage"
+    mkdir -p "$dmgstage"
+    cp -R "$appdir" "$dmgstage/"
+    ln -s /Applications "$dmgstage/Applications"
+
+    # Build a writable image, arrange icons via Finder, then convert to UDZO.
+    rw_dmg="dist/.setup-rw.dmg"
+    rm -f "$rw_dmg"
+    hdiutil create -quiet -volname "Pico2 BME280 Monitor" -srcfolder "$dmgstage" \
+        -ov -format UDRW "$rw_dmg"
+    mount_dir="$(hdiutil attach -quiet -readwrite -noverify "$rw_dmg" |
+        awk -F'\t' '/\/Volumes\// {print $NF; exit}')"
+    if [ -n "$mount_dir" ]; then
+        osascript <<OSA || true
+tell application "Finder"
+    tell disk "Pico2 BME280 Monitor"
+        open
+        set current view of container window to icon view
+        set the bounds of container window to {400, 200, 960, 500}
+        set icon size of icon view options of container window to 96
+        set arrangement of icon view options of container window to not arranged
+        set position of item "Setup.app" of container window to {140, 160}
+        set position of item "Applications" of container window to {420, 160}
+        close
+        update without registering applications
+        delay 1
+    end tell
+end tell
+OSA
+        sync
+        hdiutil detach -quiet "$mount_dir" || true
+    fi
+    hdiutil convert -quiet "$rw_dmg" -format UDZO -o "$dmg"
+    rm -f "$rw_dmg"
+    rm -rf "$dmgstage" "$appdir"
+    echo "wrote $dmg ($(du -h "$dmg" | cut -f1)) with drag-and-drop Setup.app"
 elif command -v hdiutil >/dev/null 2>&1; then
     # Fallback for machines without swiftc: classic folder-drag DMG.
     dmg="dist/$name.dmg"
